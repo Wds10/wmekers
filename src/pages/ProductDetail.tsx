@@ -5,25 +5,33 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import ThreeViewer from '../components/ThreeViewer';
-import { ShoppingCart, User as UserIcon, ShoppingBag, Loader2, Package } from 'lucide-react';
+import { ShoppingCart, User as UserIcon, ShoppingBag, Loader2, Package, Check, CreditCard } from 'lucide-react';
 import { PayPalScriptProvider, PayPalButtons } from "@paypal/react-paypal-js";
-
-const ARS_RATE = 1200;
+import { useCart } from '../context/CartContext';
+import {
+    ARS_RATE,
+    formatArs,
+    getDownloadFilename,
+    getOrCreateBuyerId,
+    getPreviewUrl,
+} from '../config/storeConfig';
+import { getDemoModelById } from '../config/demoModels';
 
 export default function ProductDetail() {
     const { id } = useParams();
     // const [searchParams] = useSearchParams();
     const { user, profile } = useAuth();
     const { t } = useLanguage();
+    const { addItem, hasItem, openCart } = useCart();
     const [model, setModel] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const [signedUrl, setSignedUrl] = useState<string | null>(null);
     const [hasPurchased, setHasPurchased] = useState(false);
-    // const [isPending, setIsPending] = useState(false);
 
     // MP State
     const [preferenceId, setPreferenceId] = useState<string | null>(null);
     const [creatingPreference, setCreatingPreference] = useState(false);
+    const [guestEmail, setGuestEmail] = useState(() => localStorage.getItem('w3d_guest_email') || '');
 
     useEffect(() => {
         if (id) {
@@ -79,17 +87,14 @@ export default function ProductDetail() {
                 .eq('id', modelId)
                 .single();
 
-            if (error) throw error;
-            setModel(data);
+            const resolvedData = !error && data ? data : getDemoModelById(modelId);
+            if (!resolvedData) throw error || new Error('Model not found');
+            setModel(resolvedData);
+            const isDemoFallback = !data || Boolean(error);
 
-            const { data: signData } = await supabase
-                .storage
-                .from('models')
-                .createSignedUrl(data.file_path, 3600);
-            if (signData) setSignedUrl(signData.signedUrl);
-
-            // CHECK TRANSACTION STATUS
-            if (user) {
+            // CHECK TRANSACTION STATUS FIRST (do not expose paid download URLs to non-buyers)
+            let unlocked = false;
+            if (!isDemoFallback && user) {
                 const { data: tx } = await supabase
                     .from('transactions')
                     .select('status')
@@ -100,19 +105,30 @@ export default function ProductDetail() {
                     .single();
 
                 if (tx) {
+                    unlocked = true;
                     setHasPurchased(true);
                 } else {
-                    // IF MODEL IS FREE AND NO TRANSACTION EXISTS -> CREATE ONE (For Persistence)
-                    if (data.price === 0) {
+                    if (resolvedData.price === 0) {
                         await createFreeTransaction(modelId, user.id);
+                        unlocked = true;
                         setHasPurchased(true);
-                    } else if (data.seller_id === user.id) {
-                        setHasPurchased(true); // Sellers own their models
+                    } else if (resolvedData.seller_id === user.id) {
+                        unlocked = true;
+                        setHasPurchased(true);
                     }
                 }
-            } else if (data.price === 0) {
-                // Guest User showing free model (State only, no persistence)
+            } else if (resolvedData.price === 0) {
+                unlocked = true;
                 setHasPurchased(true);
+            }
+
+            // Generate signed URL only when unlocked OR when there's no image preview (needed by ThreeViewer)
+            if (!isDemoFallback && (unlocked || !resolvedData.preview_path)) {
+                const { data: signData } = await supabase
+                    .storage
+                    .from('models')
+                    .createSignedUrl(resolvedData.file_path, 3600);
+                if (signData) setSignedUrl(signData.signedUrl);
             }
         } catch (err) {
             console.error(err);
@@ -140,9 +156,22 @@ export default function ProductDetail() {
     };
 
     const handleCreatePreference = async () => {
-        if (!user) { alert("Please login"); return; }
+        const buyerEmail = (user?.email || guestEmail).trim();
+        if (!buyerEmail || !buyerEmail.includes('@')) {
+            alert('Ingresá tu correo electrónico para continuar con el pago.');
+            return;
+        }
+        try {
+            localStorage.setItem('w3d_guest_email', buyerEmail);
+        } catch {
+            // ignore
+        }
+
+        const buyerId = getOrCreateBuyerId(user?.id);
         setCreatingPreference(true);
         try {
+            localStorage.setItem('last_model_id', model.id);
+            localStorage.setItem('last_model_ids', JSON.stringify([model.id]));
             const response = await fetch('/api/create-preference', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -151,7 +180,8 @@ export default function ProductDetail() {
                     unit_price: model.price * ARS_RATE,
                     quantity: 1,
                     productId: model.id,
-                    userId: user.id // Send User ID to link payment
+                    userId: buyerId,
+                    buyerEmail
                 })
             });
             const data = await response.json();
@@ -191,29 +221,18 @@ export default function ProductDetail() {
     };
 
     const handleDownload = async (overriddenUrl?: string) => {
-        // Enforce Login for ALL downloads (Fixed per User Request)
-        if (!user) {
-            // Redirect to Login if not authenticated
-            alert("Debes estar registrado para descargar modelos (incluso gratuitos). Redirigiendo al Login...");
-            window.location.href = '/login';
-            return;
-        }
-
-        // Use source_url for imported models if available
+        const filename = getDownloadFilename(model.title, model.file_path);
         const targetUrl = overriddenUrl || (model.is_imported && model.source_url ? model.source_url : signedUrl);
 
         if (targetUrl) {
             try {
-                // Fetch blob to force filename (fix for "Random file" complaint)
                 const response = await fetch(targetUrl);
                 const blob = await response.blob();
                 const url = URL.createObjectURL(blob);
 
                 const a = document.createElement('a');
                 a.href = url;
-                // Clean title for filename
-                const cleanTitle = model.title.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-                a.download = `${cleanTitle}.stl`;
+                a.download = filename;
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
@@ -222,9 +241,7 @@ export default function ProductDetail() {
                 console.error("Blob download failed, falling back to direct link", err);
                 const a = document.createElement('a');
                 a.href = targetUrl;
-                // Still try to force name
-                const cleanTitle = model.title.replace(/[^a-z0-9]/gi, '_').toLowerCase();
-                a.download = `${cleanTitle}.stl`;
+                a.download = filename;
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
@@ -238,7 +255,7 @@ export default function ProductDetail() {
             const url = URL.createObjectURL(data);
             const a = document.createElement('a');
             a.href = url;
-            a.download = model.file_path.split('/').pop() || 'model.stl';
+            a.download = filename;
             document.body.appendChild(a);
             a.click();
             document.body.removeChild(a);
@@ -251,17 +268,19 @@ export default function ProductDetail() {
     if (loading) return <div className="flex justify-center items-center h-96"><Loader2 className="animate-spin text-primary" size={48} /></div>;
     if (!model) return <div className="text-center p-12 text-xl">Model not found</div>;
 
-    const isArgentina = profile?.country === 'Argentina';
+    const isArgentina = profile?.country === 'Argentina' || !profile?.country;
+    const previewUrl = getPreviewUrl(model.preview_path);
+    const inCart = hasItem(model.id);
 
     return (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-12">
             {/* Viewer Section */}
             <div className="h-[350px] lg:h-[600px] sticky top-24">
-                {model.preview_path?.startsWith('http') ? (
+                {previewUrl ? (
                     <img
-                        src={model.preview_path}
+                        src={previewUrl}
                         alt={model.title}
-                        className="w-full h-full object-cover rounded-xl shadow-2xl border border-white/10"
+                        className="w-full h-full object-contain bg-black/40 rounded-xl shadow-2xl border border-white/10"
                     />
                 ) : signedUrl ? (
                     <ThreeViewer url={signedUrl} filename={model.file_path} />
@@ -318,7 +337,15 @@ export default function ProductDetail() {
                     </div>
 
                     {/* Pay / Download Button based on Purchase Status */}
-                    {hasPurchased ? (
+                    {model.price === 0 ? (
+                        <button
+                            onClick={() => handleDownload()} // Login Check inside handleDownload
+                            className="w-full py-4 bg-green-600 hover:bg-green-700 text-white font-bold text-lg rounded-lg transition-all shadow-[0_0_20px_rgba(22,163,74,0.4)] hover:shadow-[0_0_30px_rgba(22,163,74,0.6)] flex items-center justify-center space-x-2"
+                        >
+                            <Package size={20} />
+                            <span>Descarga Gratis</span>
+                        </button>
+                    ) : hasPurchased ? (
                         <button
                             onClick={() => handleDownload()}
                             className="w-full py-4 bg-green-600 hover:bg-green-700 text-white font-bold text-lg rounded-lg transition-all shadow-[0_0_20px_rgba(22,163,74,0.4)] hover:shadow-[0_0_30px_rgba(22,163,74,0.6)] flex items-center justify-center space-x-2"
@@ -327,23 +354,40 @@ export default function ProductDetail() {
                             <span>Descargar Ahora (Comprado)</span>
                         </button>
                     ) : (
-                        model.price === 0 ? (
-                            <button
-                                onClick={() => handleDownload()} // Login Check inside handleDownload
-                                className="w-full py-4 bg-green-600 hover:bg-green-700 text-white font-bold text-lg rounded-lg transition-all shadow-[0_0_20px_rgba(22,163,74,0.4)] hover:shadow-[0_0_30px_rgba(22,163,74,0.6)] flex items-center justify-center space-x-2"
-                            >
-                                <Package size={20} />
-                                <span>Descarga Gratis</span>
-                            </button>
-                        ) : (
-                            <button
-                                onClick={() => setShowPaymentModal(true)}
-                                className="w-full py-4 bg-white text-black font-bold text-lg rounded-lg hover:bg-gray-200 transition-colors flex items-center justify-center space-x-2"
-                            >
-                                <ShoppingCart size={20} />
-                                <span>{t.product.pay}</span>
-                            </button>
-                        )
+                            <div className="flex flex-col sm:flex-row gap-3">
+                                <button
+                                    onClick={() => setShowPaymentModal(true)}
+                                    className="flex-1 py-4 bg-white text-black font-bold text-base rounded-lg hover:bg-gray-200 transition-colors flex items-center justify-center space-x-2"
+                                >
+                                    <CreditCard size={20} />
+                                    <span>{t.product.pay || 'Comprar ahora'}</span>
+                                </button>
+                                <button
+                                    onClick={() => {
+                                        if (inCart) {
+                                            openCart();
+                                        } else {
+                                            addItem({
+                                                id: model.id,
+                                                title: model.title,
+                                                price: Number(model.price),
+                                                preview_path: model.preview_path,
+                                                category: model.category,
+                                                license: model.license,
+                                                file_path: model.file_path,
+                                            });
+                                        }
+                                    }}
+                                    className={`sm:w-52 py-4 font-bold text-base rounded-lg transition-colors flex items-center justify-center space-x-2 border ${
+                                        inCart
+                                            ? 'bg-emerald-600/20 border-emerald-500/50 text-emerald-300'
+                                            : 'bg-primary/20 border-primary/50 text-white hover:bg-primary/30'
+                                    }`}
+                                >
+                                    {inCart ? <Check size={20} /> : <ShoppingCart size={20} />}
+                                    <span>{inCart ? 'Ver carrito' : 'Al carrito'}</span>
+                                </button>
+                            </div>
                     )}
                 </div>
 
@@ -403,7 +447,22 @@ export default function ProductDetail() {
                                             </button>
                                         ) : (
                                             <>
-                                                {/* Mercado Pago Button */}
+                                                {!user && (
+                                                    <div className="space-y-1">
+                                                        <label className="block text-xs font-medium text-gray-700">
+                                                            Tu correo electrónico (sin registro ni clave)
+                                                        </label>
+                                                        <input
+                                                            type="email"
+                                                            value={guestEmail}
+                                                            onChange={(e) => setGuestEmail(e.target.value)}
+                                                            placeholder="tu@email.com"
+                                                            className="w-full border border-gray-300 rounded-lg px-3 py-2.5 text-sm text-gray-900 focus:border-[#009EE3] focus:outline-none"
+                                                        />
+                                                    </div>
+                                                )}
+
+                                                {/* Mercado Pago Automatic Checkout (no bank data exposed) */}
                                                 <div className="relative">
                                                     {!preferenceId ? (
                                                         <button
@@ -417,10 +476,10 @@ export default function ProductDetail() {
                                                                 </div>
                                                                 <div className="text-left">
                                                                     <div className="font-bold text-lg">Mercado Pago</div>
-                                                                    <div className="text-xs text-blue-100 hidden sm:block">Tarjetas de crédito, débito y efectivo</div>
+                                                                    <div className="text-xs text-blue-100 hidden sm:block">Descarga automática al aprobarse</div>
                                                                 </div>
                                                             </div>
-                                                            {creatingPreference ? <Loader2 className="animate-spin" /> : <span className="font-bold text-lg sm:text-xl">${(model.price * ARS_RATE).toLocaleString('es-AR')} ARS</span>}
+                                                            {creatingPreference ? <Loader2 className="animate-spin" /> : <span className="font-bold text-lg sm:text-xl">{formatArs(Number(model.price))}</span>}
                                                         </button>
                                                     ) : (
                                                         <a

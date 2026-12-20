@@ -1,6 +1,7 @@
 import React from 'react';
 import Navbar from './Navbar';
 import AnimatedBackground from './AnimatedBackground';
+import CartDrawer from './CartDrawer';
 
 export default function Layout({ children }: { children: React.ReactNode }) {
     return (
@@ -8,6 +9,7 @@ export default function Layout({ children }: { children: React.ReactNode }) {
             <AnimatedBackground />
             <div className="relative z-10 flex flex-col min-h-screen">
                 <Navbar />
+                <CartDrawer />
                 <main className="pt-24 px-4 sm:px-6 lg:px-8 max-w-7xl mx-auto pb-12 flex-grow w-full">
                     {children}
                 </main>

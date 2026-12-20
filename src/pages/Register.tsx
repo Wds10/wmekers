@@ -11,6 +11,7 @@ export default function Register() {
     const { t } = useLanguage();
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [successMsg, setSuccessMsg] = useState<string | null>(null);
     const [showPassword, setShowPassword] = useState(false);
 
     const [formData, setFormData] = useState({
@@ -29,40 +30,50 @@ export default function Register() {
         e.preventDefault();
         setLoading(true);
         setError(null);
+        setSuccessMsg(null);
 
         try {
-            // 1. Sign Up Auth
             const { data: authData, error: authError } = await supabase.auth.signUp({
-                email: formData.email,
+                email: formData.email.trim(),
                 password: formData.password,
                 options: {
                     data: {
-                        full_name: formData.fullName,
+                        full_name: formData.fullName.trim(),
+                        country: formData.country,
                     },
                     emailRedirectTo: window.location.origin
                 }
             });
 
             if (authError) throw authError;
-            if (!authData.user) throw new Error("No user returned");
+            if (!authData.user) throw new Error("No se pudo crear el usuario.");
 
-            // 2. Create Profile 
-            const { error: profileError } = await supabase.from('profiles').insert({
-                id: authData.user.id,
-                email: formData.email,
-                full_name: formData.fullName,
-                country: formData.country,
-                role: formData.role,
-                balance: 0
-            });
-
-            if (profileError) {
-                console.error("Profile creation error:", profileError);
+            // Supabase returns an empty identities array when the email is already registered
+            if (Array.isArray(authData.user.identities) && authData.user.identities.length === 0) {
+                setError('Ese correo ya está registrado. Probá iniciar sesión o registrate con otro correo nuevo.');
+                return;
             }
 
-            navigate('/');
+            // If a session was returned immediately (no email confirmation required), update the profile row created by the trigger
+            if (authData.session) {
+                await supabase.from('profiles').upsert({
+                    id: authData.user.id,
+                    email: formData.email.trim(),
+                    full_name: formData.fullName.trim(),
+                    country: formData.country,
+                    role: formData.role,
+                }, { onConflict: 'id' });
+                navigate('/');
+            } else {
+                setSuccessMsg('¡Cuenta creada! Revisá tu correo electrónico para confirmar tu cuenta y luego iniciá sesión.');
+            }
         } catch (err: any) {
-            setError(err.message);
+            const msg = String(err?.message || '');
+            if (msg.toLowerCase().includes('already registered')) {
+                setError('Ese correo ya está registrado. Probá iniciar sesión o recuperar tu contraseña.');
+            } else {
+                setError(msg || 'No se pudo completar el registro.');
+            }
         } finally {
             setLoading(false);
         }
@@ -77,6 +88,12 @@ export default function Register() {
                     <div className="bg-red-500/10 border border-red-500/50 text-red-500 p-4 rounded-lg mb-6 flex items-center space-x-2">
                         <AlertCircle size={20} />
                         <span>{error}</span>
+                    </div>
+                )}
+
+                {successMsg && (
+                    <div className="bg-emerald-500/10 border border-emerald-500/50 text-emerald-400 p-4 rounded-lg mb-6 text-sm">
+                        {successMsg}
                     </div>
                 )}
 

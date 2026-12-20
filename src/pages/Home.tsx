@@ -1,10 +1,10 @@
 
 import { Link } from 'react-router-dom';
-import { ArrowRight, Box, ShieldCheck, Zap } from 'lucide-react';
+import { ArrowRight, Box, ShieldCheck, Zap, Sparkles } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 
 export default function Home() {
-    const { t } = useLanguage();
+    const { t, language } = useLanguage();
 
     return (
 
@@ -50,7 +50,10 @@ export default function Home() {
                             <span>{t.home.btn_explore}</span>
                             <ArrowRight size={20} />
                         </Link>
-
+                        <Link to="/wds3d" className="px-10 py-5 bg-gradient-to-r from-primary to-purple-600 text-white rounded-full font-bold hover:scale-105 hover:shadow-[0_0_30px_rgba(131,0,233,0.4)] transition-all flex items-center gap-3">
+                            <Sparkles size={20} />
+                            <span>{language === 'es' ? 'Crear Llavero 3D' : 'Create 3D Keychain'}</span>
+                        </Link>
                     </div>
                 </div>
             </section>

@@ -7,10 +7,11 @@ import { useLanguage } from '../context/LanguageContext';
 
 export default function Login() {
     const navigate = useNavigate();
-    const { user } = useAuth();
+    const { user, isPasswordRecovery, clearPasswordRecovery } = useAuth();
     const { t } = useLanguage();
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
+    const [newPassword, setNewPassword] = useState('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -20,8 +21,8 @@ export default function Login() {
     const [isResetMode, setIsResetMode] = useState(false);
 
     useEffect(() => {
-        if (user) navigate('/');
-    }, [user, navigate]);
+        if (user && !isPasswordRecovery) navigate('/');
+    }, [user, isPasswordRecovery, navigate]);
 
     const handleLogin = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -50,11 +51,30 @@ export default function Login() {
         setSuccessMsg(null);
 
         try {
-            const { error } = await supabase.auth.resetPasswordForEmail(email, {
-                redirectTo: `${window.location.origin}/reset-password`, // Make sure this route exists or redirect to home currently
+            const { error } = await supabase.auth.resetPasswordForEmail(email.trim(), {
+                redirectTo: `${window.location.origin}/login`,
             });
             if (error) throw error;
-            setSuccessMsg("Check your email for the password reset link.");
+            setSuccessMsg("Revisá tu correo (y la carpeta de Spam) para ver el enlace de recuperación.");
+        } catch (err: any) {
+            setError(err.message);
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const handleUpdatePassword = async (e: React.FormEvent) => {
+        e.preventDefault();
+        setLoading(true);
+        setError(null);
+        setSuccessMsg(null);
+
+        try {
+            const { error } = await supabase.auth.updateUser({ password: newPassword });
+            if (error) throw error;
+            clearPasswordRecovery();
+            setSuccessMsg("¡Contraseña actualizada con éxito! Redirigiendo a la tienda...");
+            setTimeout(() => navigate('/'), 1200);
         } catch (err: any) {
             setError(err.message);
         } finally {
@@ -68,7 +88,7 @@ export default function Login() {
 
                 {/* Header */}
                 <h2 className="text-3xl font-bold mb-6 text-center">
-                    {isResetMode ? 'Recuperar Contraseña' : t.auth.welcome}
+                    {isPasswordRecovery ? 'Nueva Contraseña' : isResetMode ? 'Recuperar Contraseña' : t.auth.welcome}
                 </h2>
 
                 {/* Feedback Messages */}
@@ -85,8 +105,43 @@ export default function Login() {
                     </div>
                 )}
 
-                {/* Reset Password Form */}
-                {isResetMode ? (
+                {/* Update Password Form (after clicking recovery email link) */}
+                {isPasswordRecovery ? (
+                    <form onSubmit={handleUpdatePassword} className="space-y-6 animate-in fade-in duration-300">
+                        <p className="text-gray-400 text-sm text-center mb-4">
+                            Ingresá tu nueva contraseña para acceder a tu cuenta.
+                        </p>
+                        <div className="space-y-2">
+                            <label className="text-sm font-medium text-gray-300">Nueva contraseña</label>
+                            <div className="relative">
+                                <Lock className="absolute left-3 top-2.5 text-gray-500" size={20} />
+                                <input
+                                    type={showPassword ? "text" : "password"}
+                                    required
+                                    minLength={6}
+                                    value={newPassword}
+                                    onChange={(e) => setNewPassword(e.target.value)}
+                                    className="w-full bg-black/50 border border-white/10 rounded-lg py-2.5 pl-10 pr-12 focus:outline-none focus:border-primary text-white placeholder-gray-600"
+                                    placeholder="Mínimo 6 caracteres"
+                                />
+                                <button
+                                    type="button"
+                                    onClick={() => setShowPassword(!showPassword)}
+                                    className="absolute right-3 top-2.5 text-gray-500 hover:text-white transition-colors"
+                                >
+                                    {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
+                                </button>
+                            </div>
+                        </div>
+                        <button
+                            type="submit"
+                            disabled={loading}
+                            className="w-full bg-primary hover:bg-primary/90 text-white font-bold py-3 rounded-lg transition-all disabled:opacity-50"
+                        >
+                            {loading ? 'Guardando...' : 'Guardar nueva contraseña'}
+                        </button>
+                    </form>
+                ) : isResetMode ? (
                     <form onSubmit={handleResetPassword} className="space-y-6 animate-in fade-in slide-in-from-right duration-300">
                         <p className="text-gray-400 text-sm text-center mb-4">
                             Ingresa tu correo electrónico para recibir un enlace de recuperación.

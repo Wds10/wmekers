@@ -1,32 +1,21 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
+import { Search, ShoppingCart, Check, Download, Sparkles } from 'lucide-react';
 import { supabase } from '../lib/supabase';
-import { Search, ShoppingBag } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
-
-const DEMO_MODELS = [
-    // Free Section (Pokemon / Plants) - Using 3D Renders (Home)
-    { id: '1', title: 'Charizard (Dragón Fuego)', price: 0, category: 'Characters', preview_path: 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/home/6.png', profiles: { full_name: 'Nintendo Fan' } },
-    { id: '2', title: 'Mewtwo (Psíquico)', price: 0, category: 'Characters', preview_path: 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/home/150.png', profiles: { full_name: 'Legendary' } },
-    { id: '3', title: 'Groot (Baby)', price: 0, category: 'Characters', preview_path: 'https://images.unsplash.com/photo-1626278664285-f796b961805d?auto=format&fit=crop&w=500&q=80', profiles: { full_name: 'Marvel Fan' } },
-    { id: '4', title: 'Pikachu (Eléctrico)', price: 0, category: 'Characters', preview_path: 'https://raw.githubusercontent.com/PokeAPI/sprites/master/sprites/pokemon/other/home/25.png', profiles: { full_name: 'Ash K.' } },
-
-    // Premium Section (Robots / Cars / Heroes)
-    { id: '5', title: 'Optimus Prime (Líder)', price: 15, category: 'Vehicles', preview_path: 'https://images.unsplash.com/photo-1608270586620-25fd19606384?auto=format&fit=crop&w=500&q=80', profiles: { full_name: 'Cybertron' } },
-    { id: '6', title: 'Spider-Hero (Action Pose)', price: 12, category: 'Characters', preview_path: 'https://images.unsplash.com/photo-1635805737707-575885ab0820?auto=format&fit=crop&w=500&q=80', profiles: { full_name: 'Spidey' } },
-    { id: '7', title: 'Caballero Z (Pegaso)', price: 20, category: 'Characters', preview_path: 'https://images.unsplash.com/photo-1599839575945-a9e5af0c3fa5?auto=format&fit=crop&w=500&q=80', profiles: { full_name: 'Cosmo' } },
-    { id: '8', title: 'Cyber Sport Car 2077', price: 25, category: 'Vehicles', preview_path: 'https://images.unsplash.com/photo-1552519507-da3b142c6e3d?auto=format&fit=crop&w=500&q=80', profiles: { full_name: 'Racer X' } }
-];
-
-
+import { useCart } from '../context/CartContext';
+import { formatArs, formatUsd, getPreviewUrl } from '../config/storeConfig';
+import { DEMO_MODELS } from '../config/demoModels';
 
 export default function Marketplace() {
     const { t } = useLanguage();
+    const { addItem, hasItem, openCart } = useCart();
+
     const [models, setModels] = useState<any[]>([]);
     const [loading, setLoading] = useState(true);
     const [searchTerm, setSearchTerm] = useState('');
-
-
+    const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+    const [priceFilter, setPriceFilter] = useState<'ALL' | 'FREE' | 'PAID'>('ALL');
 
     useEffect(() => {
         fetchModels();
@@ -34,120 +23,254 @@ export default function Marketplace() {
 
     const fetchModels = async () => {
         setLoading(true);
-        // Fetch ALL models (no filtering by category for now, or just 'All')
-        let query = supabase
+        const { data, error } = await supabase
             .from('models')
-            .select('*, profiles(full_name)');
+            .select('*, profiles(full_name)')
+            .order('created_at', { ascending: false });
 
-        const { data, error } = await query;
         if (error) {
             console.error(error);
+            setModels(DEMO_MODELS);
+        } else if (!data || data.length === 0) {
+            setModels(DEMO_MODELS);
         } else {
-            // Include Demo Models if DB is empty to satisfy user request for specific "Objects"
-            if (!data || data.length === 0) {
-                setModels(DEMO_MODELS);
-            } else {
-                setModels(data);
-            }
+            setModels(data);
         }
-
         setLoading(false);
     };
 
+    const categories = useMemo(() => {
+        const set = new Set<string>();
+        models.forEach((m) => {
+            if (m.category) set.add(m.category);
+        });
+        return ['ALL', ...Array.from(set)];
+    }, [models]);
 
+    const filteredModels = useMemo(() => {
+        const q = searchTerm.trim().toLowerCase();
+        return models.filter((m) => {
+            const matchesSearch =
+                !q ||
+                (m.title || '').toLowerCase().includes(q) ||
+                (m.description || '').toLowerCase().includes(q) ||
+                (m.category || '').toLowerCase().includes(q);
+            const matchesCategory = selectedCategory === 'ALL' || m.category === selectedCategory;
+            const matchesPrice =
+                priceFilter === 'ALL' ||
+                (priceFilter === 'FREE' && Number(m.price) === 0) ||
+                (priceFilter === 'PAID' && Number(m.price) > 0);
+            return matchesSearch && matchesCategory && matchesPrice;
+        });
+    }, [models, searchTerm, selectedCategory, priceFilter]);
 
-    const allModels = models.filter(
-        model => (model.title || '').toLowerCase().includes(searchTerm.toLowerCase())
-    );
+    const premiumModels = filteredModels.filter((m) => Number(m.price) > 0);
+    const freeModels = filteredModels.filter((m) => Number(m.price) === 0);
 
-    const premiumModels = allModels.filter(m => m.price > 0);
-    const freeModels = allModels.filter(m => m.price === 0);
+    const handleCardCartClick = (e: React.MouseEvent, model: any) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (hasItem(model.id)) {
+            openCart();
+        } else {
+            addItem({
+                id: model.id,
+                title: model.title,
+                price: Number(model.price),
+                preview_path: model.preview_path,
+                category: model.category,
+                license: model.license,
+                file_path: model.file_path,
+            });
+        }
+    };
 
     const ModelGrid = ({ list }: { list: any[] }) => (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
-            {list.map((model) => (
-                <Link to={`/model/${model.id}`} key={model.id} className="group bg-surface/50 backdrop-blur-sm rounded-xl overflow-hidden border border-white/5 hover:border-primary/50 transition-all hover:shadow-lg hover:shadow-primary/10 hover:-translate-y-1">
-                    <div className="aspect-[4/3] bg-black/50 relative overflow-hidden">
-                        {model.preview_path ? (
-                            <img
-                                src={model.preview_path.startsWith('http')
-                                    ? model.preview_path
-                                    : `${supabase.storage.from('previews').getPublicUrl(model.preview_path).data.publicUrl}?t=${new Date().getTime()}`
-                                }
-                                alt={model.title}
-                                className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500 animate-float-slow filter contrast-110 saturate-125"
-                            />
-                        ) : (
-                            <div className="w-full h-full flex items-center justify-center bg-gray-900 text-gray-500">
-                                <span className="text-sm font-medium">No Preview</span>
-                            </div>
-                        )}
-                        <div className="absolute top-2 right-2 bg-black/60 backdrop-blur-md px-2 py-1 rounded-md text-sm font-bold border border-white/10">
-                            {model.price === 0 ? t.product.free : `$${model.price}`}
-                        </div>
-                    </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+            {list.map((model) => {
+                const thumb = getPreviewUrl(model.preview_path);
+                const inCart = hasItem(model.id);
+                const isFree = Number(model.price) === 0;
 
-                    <div className="p-4">
-                        <h3 className="font-bold text-lg mb-1 truncate group-hover:text-primary transition-colors">{model.title}</h3>
-                        <div className="flex items-center justify-between text-sm">
-                            <span className="bg-white/5 px-2 py-1 rounded text-gray-400">{model.category || 'Model'}</span>
-                            <button className="text-primary hover:text-white transition-colors">
-                                <ShoppingBag size={18} />
-                            </button>
+                return (
+                    <Link
+                        to={`/model/${model.id}`}
+                        key={model.id}
+                        className="group bg-surface/60 backdrop-blur-sm rounded-2xl overflow-hidden border border-white/10 hover:border-primary/60 transition-all hover:shadow-xl hover:shadow-primary/10 hover:-translate-y-1 flex flex-col"
+                    >
+                        <div className="aspect-[4/3] bg-black/50 relative overflow-hidden">
+                            {thumb ? (
+                                <img
+                                    src={thumb}
+                                    alt={model.title}
+                                    loading="lazy"
+                                    className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+                                />
+                            ) : (
+                                <div className="w-full h-full flex items-center justify-center bg-gray-900 text-gray-500 text-sm">
+                                    Sin vista previa
+                                </div>
+                            )}
+
+                            <div className="absolute top-2.5 right-2.5 bg-black/75 backdrop-blur-md px-2.5 py-1 rounded-lg text-xs font-bold border border-white/15">
+                                {isFree ? (
+                                    <span className="text-emerald-400">{t.product.free}</span>
+                                ) : (
+                                    <span className="text-white">{formatArs(Number(model.price))}</span>
+                                )}
+                            </div>
+
+                            {model.category && (
+                                <div className="absolute bottom-2.5 left-2.5 bg-black/60 backdrop-blur-md px-2 py-0.5 rounded-md text-[11px] text-gray-200 border border-white/10">
+                                    {model.category}
+                                </div>
+                            )}
                         </div>
-                    </div>
-                </Link>
-            ))}
+
+                        <div className="p-4 flex flex-col flex-1 justify-between gap-3">
+                            <div>
+                                <h3 className="font-bold text-base leading-snug line-clamp-2 group-hover:text-primary transition-colors">
+                                    {model.title}
+                                </h3>
+                                <p className="text-xs text-gray-400 mt-1 truncate">
+                                    {model.profiles?.full_name || model.author_original || 'W3D Creator'}
+                                </p>
+                            </div>
+
+                            <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/5">
+                                <span className="text-xs text-gray-400">
+                                    {isFree ? 'STL / 3D' : formatUsd(Number(model.price))}
+                                </span>
+
+                                {isFree ? (
+                                    <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-400 bg-emerald-500/10 px-2.5 py-1.5 rounded-lg border border-emerald-500/20">
+                                        <Download size={14} />
+                                        <span>Descargar</span>
+                                    </span>
+                                ) : (
+                                    <button
+                                        onClick={(e) => handleCardCartClick(e, model)}
+                                        className={`inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg transition-all ${
+                                            inCart
+                                                ? 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/40'
+                                                : 'bg-primary hover:bg-primary/90 text-white shadow shadow-primary/20'
+                                        }`}
+                                    >
+                                        {inCart ? <Check size={14} /> : <ShoppingCart size={14} />}
+                                        <span>{inCart ? 'En carrito' : 'Agregar'}</span>
+                                    </button>
+                                )}
+                            </div>
+                        </div>
+                    </Link>
+                );
+            })}
         </div>
     );
 
     return (
-        <div className="space-y-12">
-            {/* Header & Search NO FILTERS */}
-            <div className="flex flex-col md:flex-row gap-4 justify-between items-center bg-surface/30 p-4 rounded-2xl backdrop-blur-md border border-white/5">
-                <h1 className="text-3xl font-bold bg-gradient-to-r from-primary to-blue-400 bg-clip-text text-transparent">{t.nav.market}</h1>
-
-                <div className="relative w-full md:w-96">
-                    <Search className="absolute left-3 top-2.5 text-gray-400" size={20} />
-                    <input
-                        type="text"
-                        placeholder={t.marketplace.search}
-                        value={searchTerm}
-                        onChange={(e) => setSearchTerm(e.target.value)}
-                        className="w-full bg-black/40 border border-white/10 rounded-xl py-2 pl-10 pr-4 focus:border-primary focus:outline-none transition-colors"
-                    />
+        <div className="space-y-8">
+            {/* Hero banner */}
+            <div className="relative overflow-hidden rounded-3xl border border-white/10 bg-gradient-to-br from-primary/20 via-surface/80 to-blue-900/20 p-6 md:p-10">
+                <div className="max-w-2xl space-y-3">
+                    <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-primary bg-primary/15 border border-primary/30 px-3 py-1 rounded-full">
+                        <Sparkles size={13} />
+                        <span>Tienda STL & Archivos 3D · Descarga inmediata</span>
+                    </div>
+                    <h1 className="text-3xl md:text-5xl font-extrabold tracking-tight text-white">
+                        Modelos 3D listos para imprimir
+                    </h1>
+                    <p className="text-sm md:text-base text-gray-300">
+                        Elegí tus archivos STL, agregalos al carrito y pagá de forma automática con <strong>Mercado Pago</strong>. Al confirmarse el pago se habilita la descarga al instante en tu PC o celular.
+                    </p>
                 </div>
             </div>
 
-            {/* Grid or Empty State */}
+            {/* Search & Filters */}
+            <div className="bg-surface/40 p-4 rounded-2xl backdrop-blur-md border border-white/10 space-y-4">
+                <div className="flex flex-col md:flex-row gap-3 justify-between items-stretch md:items-center">
+                    <div className="relative flex-1 md:max-w-md">
+                        <Search className="absolute left-3 top-2.5 text-gray-400" size={18} />
+                        <input
+                            type="text"
+                            placeholder={t.marketplace.search || 'Buscar modelos 3D (ej: Pikachu, casco, soporte)...'}
+                            value={searchTerm}
+                            onChange={(e) => setSearchTerm(e.target.value)}
+                            className="w-full bg-black/40 border border-white/10 rounded-xl py-2 pl-10 pr-4 text-sm focus:border-primary focus:outline-none transition-colors"
+                        />
+                    </div>
+
+                    <div className="flex items-center gap-1.5 bg-black/30 p-1 rounded-xl border border-white/5 self-start md:self-auto">
+                        {(['ALL', 'PAID', 'FREE'] as const).map((opt) => (
+                            <button
+                                key={opt}
+                                onClick={() => setPriceFilter(opt)}
+                                className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
+                                    priceFilter === opt
+                                        ? 'bg-primary text-white shadow'
+                                        : 'text-gray-400 hover:text-white'
+                                }`}
+                            >
+                                {opt === 'ALL' ? 'Todos' : opt === 'PAID' ? 'Premium' : 'Gratis'}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+
+                {categories.length > 2 && (
+                    <div className="flex gap-2 overflow-x-auto pb-1">
+                        {categories.map((cat) => (
+                            <button
+                                key={cat}
+                                onClick={() => setSelectedCategory(cat)}
+                                className={`px-3 py-1 rounded-full text-xs font-medium whitespace-nowrap border transition-all ${
+                                    selectedCategory === cat
+                                        ? 'bg-white text-black border-white'
+                                        : 'bg-white/5 text-gray-300 border-white/10 hover:bg-white/10'
+                                }`}
+                            >
+                                {cat === 'ALL' ? 'Todas las categorías' : cat}
+                            </button>
+                        ))}
+                    </div>
+                )}
+            </div>
+
+            {/* Catalog */}
             {loading ? (
-                <div className="text-center py-20 animate-pulse">Loading...</div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+                    {Array.from({ length: 8 }).map((_, idx) => (
+                        <div key={idx} className="h-72 rounded-2xl bg-white/5 animate-pulse border border-white/5" />
+                    ))}
+                </div>
             ) : (
                 <div className="space-y-12">
-                    {/* PREMIUM SECTION */}
                     {premiumModels.length > 0 && (
                         <section>
-                            <h2 className="text-2xl font-bold mb-6 flex items-center gap-2">
-                                <span className="w-1 h-8 bg-yellow-500 rounded-full shadow-[0_0_15px_rgba(234,179,8,0.5)]"></span>
+                            <h2 className="text-2xl font-bold mb-5 flex items-center gap-2.5">
+                                <span className="w-1.5 h-7 bg-yellow-500 rounded-full shadow-[0_0_15px_rgba(234,179,8,0.5)]" />
                                 <span className="text-yellow-400">Premium</span>
+                                <span className="text-xs font-normal text-gray-500">({premiumModels.length})</span>
                             </h2>
                             <ModelGrid list={premiumModels} />
                         </section>
                     )}
 
-                    {/* FREE SECTION */}
                     {freeModels.length > 0 && (
                         <section>
-                            <h2 className="text-2xl font-bold mb-6 flex items-center gap-2">
-                                <span className="w-1 h-8 bg-green-500 rounded-full shadow-[0_0_15px_rgba(34,197,94,0.5)]"></span>
-                                <span className="text-green-400">{t.marketplace.free_header || 'Gratis'}</span>
+                            <h2 className="text-2xl font-bold mb-5 flex items-center gap-2.5">
+                                <span className="w-1.5 h-7 bg-emerald-500 rounded-full shadow-[0_0_15px_rgba(34,197,94,0.5)]" />
+                                <span className="text-emerald-400">{t.marketplace.free_header || 'Gratis'}</span>
+                                <span className="text-xs font-normal text-gray-500">({freeModels.length})</span>
                             </h2>
                             <ModelGrid list={freeModels} />
                         </section>
                     )}
 
                     {premiumModels.length === 0 && freeModels.length === 0 && (
-                        <div className="text-center py-20 text-gray-500">No models found.</div>
+                        <div className="text-center py-20 text-gray-500 border border-dashed border-white/10 rounded-2xl">
+                            No se encontraron modelos con ese filtro.
+                        </div>
                     )}
                 </div>
             )}

@@ -6,8 +6,7 @@ export default function AnimatedBackground() {
             {/* Deep Cyberpunk Gradient */}
             <div className="absolute inset-0 bg-gradient-to-br from-[#050505] via-[#0a0a12] to-[#12001f]" />
 
-            {/* Noise & Grid */}
-            <div className="absolute inset-0 bg-[url('https://grainy-gradients.vercel.app/noise.svg')] opacity-10 mix-blend-overlay" />
+            {/* Grid */}
             <div className="absolute inset-0 bg-[linear-gradient(rgba(139,92,246,0.03)_1px,transparent_1px),linear-gradient(90deg,rgba(139,92,246,0.03)_1px,transparent_1px)] bg-[size:60px_60px]" />
 
             {/* Neon Glow Orbs */}
