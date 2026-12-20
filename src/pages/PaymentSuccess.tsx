@@ -23,14 +23,20 @@ export default function PaymentSuccess() {
     const [message, setMessage] = useState('Verificando pago...');
     const [modelInfo, setModelInfo] = useState<{ title: string; price: number } | null>(null);
 
-    const paymentId = searchParams.get('payment_id') || searchParams.get('collection_id');
-    const merchantOrder = searchParams.get('merchant_order_id');
-    const modelId = searchParams.get('model_id') || localStorage.getItem('last_model_id');
-    const modelIdsParam = searchParams.get('model_ids');
+    const cleanParam = (v: string | null) => {
+        if (!v || v === 'null' || v === 'undefined') return null;
+        return v;
+    };
+
+    const paymentId = cleanParam(searchParams.get('payment_id')) || cleanParam(searchParams.get('collection_id'));
+    const merchantOrder = cleanParam(searchParams.get('merchant_order_id'));
+    const userRef = cleanParam(searchParams.get('user_ref')) || cleanParam(searchParams.get('external_reference'));
+    const modelId = cleanParam(searchParams.get('model_id')) || localStorage.getItem('last_model_id');
+    const modelIdsParam = cleanParam(searchParams.get('model_ids'));
     const paymentStatus =
-        searchParams.get('payment_status') ||
-        searchParams.get('status') ||
-        searchParams.get('collection_status');
+        cleanParam(searchParams.get('payment_status')) ||
+        cleanParam(searchParams.get('status')) ||
+        cleanParam(searchParams.get('collection_status'));
 
     const resolvedModelIds = (() => {
         if (modelIdsParam) return modelIdsParam.split(',').filter(Boolean);
@@ -74,7 +80,7 @@ export default function PaymentSuccess() {
                 return;
             }
 
-            if (!paymentId && !merchantOrder) {
+            if (!paymentId && !merchantOrder && !userRef) {
                 setStatus('rejected');
                 setMessage('No se encontró información del pago.');
                 return;
@@ -85,7 +91,9 @@ export default function PaymentSuccess() {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
-                        paymentId: paymentId || merchantOrder,
+                        paymentId: paymentId || '',
+                        merchantOrderId: merchantOrder || '',
+                        userRef: userRef || '',
                         modelId,
                         modelIds: resolvedModelIds,
                     }),

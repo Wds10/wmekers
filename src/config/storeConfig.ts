@@ -50,18 +50,20 @@ export function isMobileDevice(): boolean {
 
 export function getOrCreateBuyerId(authUserId?: string | null): string {
     if (authUserId) return authUserId;
-    const key = 'w3d_guest_buyer_id';
+    const key = 'w3d_guest_buyer_uuid';
     try {
         const existing = localStorage.getItem(key);
-        if (existing) return existing;
+        if (existing && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(existing)) {
+            return existing;
+        }
         const generated =
             typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-                ? `guest_${crypto.randomUUID()}`
-                : `guest_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+                ? crypto.randomUUID()
+                : '00000000-0000-4000-8000-' + Math.random().toString(16).slice(2, 14).padEnd(12, '0');
         localStorage.setItem(key, generated);
         return generated;
     } catch {
-        return `guest_${Date.now().toString(36)}`;
+        return '00000000-0000-4000-8000-000000000000';
     }
 }
 

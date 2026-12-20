@@ -1,4 +1,4 @@
-import { MercadoPagoConfig, Payment } from 'mercadopago';
+import { MercadoPagoConfig, MerchantOrder, Payment } from 'mercadopago';
 import { createClient } from '@supabase/supabase-js';
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 
@@ -30,23 +30,85 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     }
 
     const body = typeof req.body === 'string' ? JSON.parse(req.body || '{}') : req.body || {};
-    const { paymentId, modelId, modelIds } = body;
+    const cleanParam = (v: any) => {
+        const s = String(v ?? '').trim();
+        return !s || s === 'null' || s === 'undefined' ? '' : s;
+    };
 
-    if (!paymentId) {
-        return res.status(400).json({ error: 'Missing paymentId' });
+    const rawPaymentId = cleanParam(body.paymentId);
+    const rawMerchantOrderId = cleanParam(body.merchantOrderId);
+    const rawUserRef = cleanParam(body.userRef);
+    const modelId = cleanParam(body.modelId);
+    const modelIds = Array.isArray(body.modelIds) ? body.modelIds.map(cleanParam).filter(Boolean) : [];
+
+    if (!rawPaymentId && !rawMerchantOrderId && !rawUserRef) {
+        return res.status(400).json({ error: 'No se encontró identificador del pago en el retorno.' });
     }
 
     try {
-        const payment = new Payment(client);
-        const paymentData = await payment.get({ id: paymentId });
+        const paymentApi = new Payment(client);
+        let paymentData: any = null;
+
+        // 1. Try direct Payment lookup if we have a numeric paymentId
+        if (rawPaymentId && /^\d+$/.test(rawPaymentId)) {
+            try {
+                paymentData = await paymentApi.get({ id: rawPaymentId });
+            } catch (err) {
+                console.warn('Direct payment.get failed, trying MerchantOrder/search fallback:', err);
+            }
+        }
+
+        // 2. Fallback: look up MerchantOrder (mobile MP often redirects with merchant_order_id and payment_id=null)
+        if (!paymentData && rawMerchantOrderId && /^\d+$/.test(rawMerchantOrderId)) {
+            try {
+                const moApi = new MerchantOrder(client);
+                const moData = await moApi.get({ merchantOrderId: rawMerchantOrderId });
+                const approvedInMo =
+                    moData.payments?.find((p: any) => p.status === 'approved') ||
+                    moData.payments?.[0];
+                if (approvedInMo?.id) {
+                    paymentData = await paymentApi.get({ id: String(approvedInMo.id) });
+                }
+            } catch (err) {
+                console.warn('MerchantOrder fallback failed:', err);
+            }
+        }
+
+        // 3. Fallback: search latest approved payment by external_reference (userRef)
+        if (!paymentData && rawUserRef) {
+            try {
+                const searchRes = await paymentApi.search({
+                    options: {
+                        external_reference: rawUserRef,
+                        sort: 'date_created',
+                        criteria: 'desc',
+                        limit: 5,
+                    },
+                });
+                const approved = searchRes.results?.find((p: any) => p.status === 'approved');
+                if (approved) paymentData = approved;
+            } catch (err) {
+                console.warn('Payment.search fallback failed:', err);
+            }
+        }
+
+        if (!paymentData) {
+            return res.status(400).json({
+                error: 'Todavía estamos confirmando tu pago con Mercado Pago. Esperá unos segundos y tocá reintentar.',
+            });
+        }
 
         if (paymentData.status !== 'approved') {
             return res.status(400).json({
-                error: 'Pago no aprobado todavía.',
+                error: paymentData.status === 'pending' || paymentData.status === 'in_process'
+                    ? 'Tu pago está pendiente de acreditación. Apenas se apruebe se habilita la descarga.'
+                    : 'El pago no fue aprobado todavía.',
                 status: paymentData.status,
                 detail: paymentData.status_detail,
             });
         }
+
+        const resolvedPaymentId = String(paymentData.id);
 
         const metadata = (paymentData.metadata || {}) as any;
         const userId = paymentData.external_reference || metadata.user_id;
@@ -95,26 +157,30 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }[] = [];
 
         for (const model of models) {
-            const txPaymentId = models.length === 1 ? String(paymentId) : `${paymentId}_${model.id}`;
-            const { error: txError } = await supabaseAdmin
-                .from('transactions')
-                .upsert(
-                    {
-                        buyer_id: userId,
-                        model_id: model.id,
-                        amount: model.price,
-                        platform_fee: Number(model.price) * 0.1,
-                        seller_earnings: Number(model.price) * 0.9,
-                        payment_method: 'mercadopago',
-                        status: 'completed',
-                        payment_id: txPaymentId,
-                        updated_at: new Date().toISOString(),
-                    },
-                    { onConflict: 'payment_id' }
-                );
+            const txPaymentId = models.length === 1 ? resolvedPaymentId : `${resolvedPaymentId}_${model.id}`;
+            // transactions.buyer_id is UUID; only upsert when userId is a valid UUID
+            const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(String(userId));
+            if (isUuid) {
+                const { error: txError } = await supabaseAdmin
+                    .from('transactions')
+                    .upsert(
+                        {
+                            buyer_id: userId,
+                            model_id: model.id,
+                            amount: model.price,
+                            platform_fee: Number(model.price) * 0.1,
+                            seller_earnings: Number(model.price) * 0.9,
+                            payment_method: 'mercadopago',
+                            status: 'completed',
+                            payment_id: txPaymentId,
+                            updated_at: new Date().toISOString(),
+                        },
+                        { onConflict: 'payment_id' }
+                    );
 
-            if (txError) {
-                console.error('DB upsert warning (proceeding to download):', txError);
+                if (txError) {
+                    console.error('DB upsert warning (proceeding to download):', txError);
+                }
             }
 
             let signedUrl = '';
