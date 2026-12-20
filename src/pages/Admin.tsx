@@ -90,7 +90,12 @@ export default function Admin() {
             setPreviewFile(null);
             fetchModels();
         } catch (error: any) {
-            alert("Error: " + error.message);
+            const msg = String(error?.message || error || '');
+            if (msg.toLowerCase().includes('maximum allowed size')) {
+                alert("El archivo supera el límite de 50 MB de Supabase Storage. Comprimilo en .zip o exportalo como STL binario / .3mf para reducir el tamaño.");
+            } else {
+                alert("Error: " + msg);
+            }
         } finally {
             setUploading(false);
         }
@@ -332,10 +337,10 @@ export default function Admin() {
                                 </div>
                                 <div className="grid grid-cols-2 gap-4">
                                     <div>
-                                        <label className="block text-sm text-gray-400 mb-1">3D File (STL/OBJ)</label>
+                                        <label className="block text-sm text-gray-400 mb-1">3D File (STL/OBJ/3MF/ZIP · máx. 50 MB)</label>
                                         <input
                                             type="file"
-                                            accept=".stl,.obj"
+                                            accept=".stl,.obj,.3mf,.zip"
                                             onChange={e => setModelFile(e.target.files?.[0] || null)}
                                             className="w-full text-sm text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-white/10 file:text-white hover:file:bg-white/20"
                                         />
