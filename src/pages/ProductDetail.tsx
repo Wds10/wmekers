@@ -5,7 +5,7 @@ import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import ThreeViewer from '../components/ThreeViewer';
-import { ShoppingCart, User as UserIcon, ShoppingBag, Loader2, Package, Check, CreditCard } from 'lucide-react';
+import { ShoppingCart, User as UserIcon, ShoppingBag, Loader2, Package, Check, CreditCard, ChevronLeft, ChevronRight, Box, Play } from 'lucide-react';
 import { PayPalScriptProvider, PayPalButtons } from "@paypal/react-paypal-js";
 import { useCart } from '../context/CartContext';
 import {
@@ -27,6 +27,7 @@ export default function ProductDetail() {
     const [loading, setLoading] = useState(true);
     const [signedUrl, setSignedUrl] = useState<string | null>(null);
     const [hasPurchased, setHasPurchased] = useState(false);
+    const [activeMediaIndex, setActiveMediaIndex] = useState(0);
 
     // MP State
     const [preferenceId, setPreferenceId] = useState<string | null>(null);
@@ -35,6 +36,7 @@ export default function ProductDetail() {
 
     useEffect(() => {
         if (id) {
+            setActiveMediaIndex(0);
             // Restore from LocalStorage if available (Fix for reload/lost session)
             const cachedUrl = localStorage.getItem(`purchased_${id}`);
             if (cachedUrl) {
@@ -112,7 +114,7 @@ export default function ProductDetail() {
                         await createFreeTransaction(modelId, user.id);
                         unlocked = true;
                         setHasPurchased(true);
-                    } else if (resolvedData.seller_id === user.id) {
+                    } else if (resolvedData.seller_id === user.id || profile?.role === 'admin') {
                         unlocked = true;
                         setHasPurchased(true);
                     }
@@ -269,25 +271,129 @@ export default function ProductDetail() {
     if (!model) return <div className="text-center p-12 text-xl">Model not found</div>;
 
     const isArgentina = profile?.country === 'Argentina' || !profile?.country;
-    const previewUrl = getPreviewUrl(model.preview_path);
     const inCart = hasItem(model.id);
+
+    // Build media gallery: images + optional video + interactive 3D viewer
+    type MediaItem =
+        | { type: 'image'; url: string }
+        | { type: 'video'; url: string }
+        | { type: '3d'; url: string; filename: string };
+
+    const rawImagePaths = [
+        model.preview_path,
+        ...(Array.isArray(model.preview_paths) ? model.preview_paths : []),
+    ].filter((p): p is string => Boolean(p));
+
+    const uniqueImagePaths = Array.from(new Set(rawImagePaths));
+    const mediaItems: MediaItem[] = [];
+
+    for (const path of uniqueImagePaths) {
+        const url = getPreviewUrl(path);
+        if (url) mediaItems.push({ type: 'image', url });
+    }
+
+    const videoUrl = getPreviewUrl(model.video_path);
+    if (videoUrl) {
+        mediaItems.push({ type: 'video', url: videoUrl });
+    }
+
+    const modelExt = (model.file_path || '').split('.').pop()?.toLowerCase() || '';
+    const supports3DViewer = ['stl', 'obj', 'fbx', 'glb', 'gltf'].includes(modelExt);
+    if (signedUrl && supports3DViewer) {
+        mediaItems.push({ type: '3d', url: signedUrl, filename: model.file_path });
+    }
+
+    const safeIndex = activeMediaIndex < mediaItems.length ? activeMediaIndex : 0;
+    const activeMedia = mediaItems[safeIndex];
 
     return (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-12">
-            {/* Viewer Section */}
-            <div className="h-[350px] lg:h-[600px] sticky top-24">
-                {previewUrl ? (
-                    <img
-                        src={previewUrl}
-                        alt={model.title}
-                        className="w-full h-full object-contain bg-black/40 rounded-xl shadow-2xl border border-white/10"
-                    />
-                ) : signedUrl ? (
-                    <ThreeViewer url={signedUrl} filename={model.file_path} />
-                ) : (
-                    <div className="w-full h-full bg-surface rounded-xl flex items-center justify-center text-gray-500 flex-col gap-4">
-                        <ShoppingBag size={32} className="opacity-50" />
-                        <p>3D Preview Unavailable</p>
+            {/* Media Carousel & 3D Viewer Section */}
+            <div className="lg:sticky lg:top-24 self-start space-y-3">
+                <div className="relative h-[350px] lg:h-[540px] bg-black/40 rounded-xl shadow-2xl border border-white/10 overflow-hidden">
+                    {activeMedia?.type === 'image' ? (
+                        <img
+                            src={activeMedia.url}
+                            alt={model.title}
+                            className="w-full h-full object-contain"
+                        />
+                    ) : activeMedia?.type === 'video' ? (
+                        <video
+                            key={activeMedia.url}
+                            src={activeMedia.url}
+                            controls
+                            playsInline
+                            className="w-full h-full object-contain bg-black"
+                        />
+                    ) : activeMedia?.type === '3d' ? (
+                        <>
+                            <ThreeViewer key={activeMedia.url} url={activeMedia.url} filename={activeMedia.filename} />
+                            <div className="pointer-events-none absolute top-3 left-3 bg-black/70 backdrop-blur-sm border border-white/10 text-xs text-gray-200 px-2.5 py-1 rounded-full flex items-center gap-1.5">
+                                <Box size={14} className="text-primary" />
+                                <span>Visor 3D interactivo · Arrastrá para rotar</span>
+                            </div>
+                        </>
+                    ) : (
+                        <div className="w-full h-full bg-surface flex items-center justify-center text-gray-500 flex-col gap-4">
+                            <ShoppingBag size={32} className="opacity-50" />
+                            <p>3D Preview Unavailable</p>
+                        </div>
+                    )}
+
+                    {mediaItems.length > 1 && (
+                        <>
+                            <button
+                                type="button"
+                                onClick={() => setActiveMediaIndex((safeIndex - 1 + mediaItems.length) % mediaItems.length)}
+                                className="absolute left-3 top-1/2 -translate-y-1/2 bg-black/60 hover:bg-black/85 text-white p-2 rounded-full border border-white/10 transition-colors"
+                                aria-label="Anterior"
+                            >
+                                <ChevronLeft size={20} />
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setActiveMediaIndex((safeIndex + 1) % mediaItems.length)}
+                                className="absolute right-3 top-1/2 -translate-y-1/2 bg-black/60 hover:bg-black/85 text-white p-2 rounded-full border border-white/10 transition-colors"
+                                aria-label="Siguiente"
+                            >
+                                <ChevronRight size={20} />
+                            </button>
+                        </>
+                    )}
+                </div>
+
+                {/* Thumbnail Strip */}
+                {mediaItems.length > 1 && (
+                    <div className="flex items-center gap-2 overflow-x-auto pb-1">
+                        {mediaItems.map((item, idx) => {
+                            const isActive = idx === safeIndex;
+                            return (
+                                <button
+                                    key={`${item.type}-${idx}`}
+                                    type="button"
+                                    onClick={() => setActiveMediaIndex(idx)}
+                                    className={`relative flex-shrink-0 w-16 h-16 rounded-lg overflow-hidden border-2 transition-all ${
+                                        isActive
+                                            ? 'border-primary ring-2 ring-primary/30'
+                                            : 'border-white/10 opacity-70 hover:opacity-100'
+                                    }`}
+                                >
+                                    {item.type === 'image' ? (
+                                        <img src={item.url} alt="" className="w-full h-full object-cover bg-black" />
+                                    ) : item.type === 'video' ? (
+                                        <div className="w-full h-full bg-gray-900 flex flex-col items-center justify-center text-xs text-white gap-1">
+                                            <Play size={18} className="text-primary" />
+                                            <span className="text-[10px]">Video</span>
+                                        </div>
+                                    ) : (
+                                        <div className="w-full h-full bg-gradient-to-br from-primary/25 to-black flex flex-col items-center justify-center text-xs text-white gap-1">
+                                            <Box size={18} className="text-primary" />
+                                            <span className="text-[10px] font-bold">3D</span>
+                                        </div>
+                                    )}
+                                </button>
+                            );
+                        })}
                     </div>
                 )}
             </div>

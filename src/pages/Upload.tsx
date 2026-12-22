@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
-import { FileBox, ImageIcon, AlertCircle } from 'lucide-react';
+import { FileBox, ImageIcon, AlertCircle, Video, X } from 'lucide-react';
 
 export default function UploadPage() {
     const navigate = useNavigate();
@@ -19,7 +19,18 @@ export default function UploadPage() {
     });
 
     const [modelFile, setModelFile] = useState<File | null>(null);
-    const [previewImage, setPreviewImage] = useState<File | null>(null);
+    const [previewImages, setPreviewImages] = useState<File[]>([]);
+    const [videoFile, setVideoFile] = useState<File | null>(null);
+
+    const handleAddPreviewImages = (files: FileList | null) => {
+        if (!files || files.length === 0) return;
+        const next = Array.from(files).filter((f) => f.type.startsWith('image/'));
+        setPreviewImages((prev) => [...prev, ...next]);
+    };
+
+    const handleRemovePreviewImage = (index: number) => {
+        setPreviewImages((prev) => prev.filter((_, i) => i !== index));
+    };
 
     const handleUpload = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -33,29 +44,43 @@ export default function UploadPage() {
         setError(null);
 
         try {
+            const ts = Date.now();
             // 1. Upload Model File
-
-            const modelPath = `${user.id}/${Date.now()}_${modelFile.name.replace(/\s/g, '_')}`;
+            const modelPath = `${user.id}/${ts}_${modelFile.name.replace(/\s/g, '_')}`;
             const { error: modelError } = await supabase.storage
                 .from('models')
                 .upload(modelPath, modelFile);
 
             if (modelError) throw modelError;
 
-            // 2. Upload Preview Image (Optional)
-            let previewPath = null;
-            if (previewImage) {
-                const previewExt = previewImage.name.split('.').pop();
-                const pPath = `${user.id}/${Date.now()}_preview.${previewExt}`;
+            // 2. Upload Preview Images (Optional, multiple)
+            const uploadedPreviewPaths: string[] = [];
+            for (let i = 0; i < previewImages.length; i++) {
+                const file = previewImages[i];
+                const previewExt = file.name.split('.').pop();
+                const pPath = `${user.id}/${ts}_${i}_preview.${previewExt}`;
                 const { error: previewError } = await supabase.storage
                     .from('previews')
-                    .upload(pPath, previewImage);
+                    .upload(pPath, file);
 
                 if (previewError) throw previewError;
-                previewPath = pPath;
+                uploadedPreviewPaths.push(pPath);
             }
 
-            // 3. Insert Database Record
+            // 3. Upload Video (Optional)
+            let uploadedVideoPath: string | null = null;
+            if (videoFile) {
+                const vExt = videoFile.name.split('.').pop();
+                const vPath = `${user.id}/${ts}_video.${vExt}`;
+                const { error: videoError } = await supabase.storage
+                    .from('previews')
+                    .upload(vPath, videoFile);
+
+                if (videoError) throw videoError;
+                uploadedVideoPath = vPath;
+            }
+
+            // 4. Insert Database Record
             const { error: dbError } = await supabase.from('models').insert({
                 seller_id: user.id,
                 title: formData.title,
@@ -64,7 +89,9 @@ export default function UploadPage() {
                 category: formData.category,
                 license: formData.license,
                 file_path: modelPath,
-                preview_path: previewPath
+                preview_path: uploadedPreviewPaths[0] || null,
+                preview_paths: uploadedPreviewPaths,
+                video_path: uploadedVideoPath
             });
 
             if (dbError) throw dbError;
@@ -166,7 +193,7 @@ export default function UploadPage() {
                     <div className="border-2 border-dashed border-white/10 rounded-xl p-8 text-center hover:border-primary/50 transition-colors relative group">
                         <input
                             type="file"
-                            accept=".stl,.obj,.fbx,.glb,.gltf"
+                            accept=".stl,.obj,.fbx,.glb,.gltf,.3mf,.zip"
                             onChange={e => setModelFile(e.target.files?.[0] || null)}
                             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                         />
@@ -176,28 +203,92 @@ export default function UploadPage() {
                                 {modelFile ? modelFile.name : "Drop 3D Model File Here"}
                             </div>
                             <div className="text-xs text-gray-500">
-                                STL, OBJ, FBX, GLB (Max 50MB)
+                                STL, OBJ, FBX, GLB, 3MF, ZIP (Max 50MB)
                             </div>
                         </div>
                     </div>
 
-                    {/* Preview Image */}
+                    {/* Preview Images (Multiple) */}
                     <div className="border-2 border-dashed border-white/10 rounded-xl p-8 text-center hover:border-primary/50 transition-colors relative group">
                         <input
                             type="file"
                             accept="image/*"
-                            onChange={e => setPreviewImage(e.target.files?.[0] || null)}
+                            multiple
+                            onChange={e => {
+                                handleAddPreviewImages(e.target.files);
+                                e.target.value = '';
+                            }}
                             className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                         />
                         <div className="flex flex-col items-center space-y-2 pointer-events-none">
-                            <ImageIcon size={32} className={previewImage ? "text-primary" : "text-gray-500"} />
+                            <ImageIcon size={32} className={previewImages.length > 0 ? "text-primary" : "text-gray-500"} />
                             <div className="text-sm font-medium">
-                                {previewImage ? previewImage.name : "Drop Cover Image (Optional)"}
+                                {previewImages.length > 0
+                                    ? `${previewImages.length} imagen${previewImages.length === 1 ? '' : 'es'} seleccionada${previewImages.length === 1 ? '' : 's'} (clic para agregar más)`
+                                    : "Drop Cover & Gallery Images (Optional)"}
                             </div>
                             <div className="text-xs text-gray-500">
-                                JPG, PNG (Recommended 1280x720)
+                                JPG, PNG, WebP (Podés subir múltiples imágenes; la primera será la portada)
                             </div>
                         </div>
+                    </div>
+
+                    {previewImages.length > 0 && (
+                        <div className="grid grid-cols-3 sm:grid-cols-4 gap-3">
+                            {previewImages.map((file, idx) => (
+                                <div key={`${file.name}-${idx}`} className="relative rounded-lg overflow-hidden border border-white/10 bg-black/40 aspect-square">
+                                    <img
+                                        src={URL.createObjectURL(file)}
+                                        alt={file.name}
+                                        className="w-full h-full object-cover"
+                                    />
+                                    {idx === 0 && (
+                                        <span className="absolute bottom-1 left-1 bg-primary/90 text-[10px] font-bold px-1.5 py-0.5 rounded text-white">
+                                            Portada
+                                        </span>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => handleRemovePreviewImage(idx)}
+                                        className="absolute top-1 right-1 bg-black/75 hover:bg-red-500 text-white rounded-full p-1 transition-colors"
+                                        title="Quitar imagen"
+                                    >
+                                        <X size={12} />
+                                    </button>
+                                </div>
+                            ))}
+                        </div>
+                    )}
+
+                    {/* Optional Video */}
+                    <div className="border-2 border-dashed border-white/10 rounded-xl p-6 text-center hover:border-primary/50 transition-colors relative group">
+                        <input
+                            type="file"
+                            accept="video/mp4,video/webm,video/quicktime"
+                            onChange={e => setVideoFile(e.target.files?.[0] || null)}
+                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        />
+                        <div className="flex flex-col items-center space-y-2 pointer-events-none">
+                            <Video size={28} className={videoFile ? "text-primary" : "text-gray-500"} />
+                            <div className="text-sm font-medium">
+                                {videoFile ? videoFile.name : "Drop Preview Video (Optional)"}
+                            </div>
+                            <div className="text-xs text-gray-500">
+                                MP4, WebM (Max 50MB)
+                            </div>
+                        </div>
+                        {videoFile && (
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setVideoFile(null);
+                                }}
+                                className="relative z-10 mt-2 inline-flex items-center gap-1 text-xs text-red-400 hover:text-red-300"
+                            >
+                                <X size={12} /> Quitar video
+                            </button>
+                        )}
                     </div>
                 </div>
 

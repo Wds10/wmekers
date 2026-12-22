@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { useAuth } from '../context/AuthContext';
-import { Users, DollarSign, Box } from 'lucide-react';
+import { Users, DollarSign, Box, ImagePlus, Video, X } from 'lucide-react';
 
 export default function Admin() {
     const { profile, user } = useAuth();
@@ -16,7 +16,8 @@ export default function Admin() {
     const [models, setModels] = useState<any[]>([]);
     const [newItem, setNewItem] = useState({ title: '', description: '', price: 0, category: 'Characters' });
     const [modelFile, setModelFile] = useState<File | null>(null);
-    const [previewFile, setPreviewFile] = useState<File | null>(null);
+    const [previewFiles, setPreviewFiles] = useState<File[]>([]);
+    const [videoFile, setVideoFile] = useState<File | null>(null);
 
     useEffect(() => {
         if (profile?.role === 'admin') {
@@ -51,26 +52,50 @@ export default function Admin() {
         if (data) setModels(data);
     };
 
+    const handleAddPreviewFiles = (files: FileList | null) => {
+        if (!files || files.length === 0) return;
+        const next = Array.from(files).filter((f) => f.type.startsWith('image/'));
+        setPreviewFiles((prev) => [...prev, ...next]);
+    };
+
+    const handleRemovePreviewFile = (index: number) => {
+        setPreviewFiles((prev) => prev.filter((_, i) => i !== index));
+    };
+
     const handleUpload = async (e: React.FormEvent) => {
         e.preventDefault();
         try {
             setUploading(true);
-            if (!modelFile || !previewFile || !newItem.title) {
-                alert("Please fill all fields and select files");
+            if (!modelFile || previewFiles.length === 0 || !newItem.title) {
+                alert("Completá el título, seleccioná el archivo 3D y al menos una imagen.");
                 return;
             }
 
-            // const modelExt = modelFile.name.split('.').pop();
-            const modelPath = `uploads/${Date.now()}_${modelFile.name.replace(/\s/g, '_')}`;
-            const previewPath = `uploads/${Date.now()}_preview_${previewFile.name.replace(/\s/g, '_')}`;
+            const ts = Date.now();
+            const modelPath = `uploads/${ts}_${modelFile.name.replace(/\s/g, '_')}`;
 
             // Upload Model
             const { error: modelErr } = await supabase.storage.from('models').upload(modelPath, modelFile);
             if (modelErr) throw modelErr;
 
-            // Upload Preview
-            const { error: prevErr } = await supabase.storage.from('previews').upload(previewPath, previewFile);
-            if (prevErr) throw prevErr;
+            // Upload All Preview Images
+            const uploadedPreviewPaths: string[] = [];
+            for (let i = 0; i < previewFiles.length; i++) {
+                const file = previewFiles[i];
+                const pPath = `uploads/${ts}_${i}_preview_${file.name.replace(/\s/g, '_')}`;
+                const { error: prevErr } = await supabase.storage.from('previews').upload(pPath, file);
+                if (prevErr) throw prevErr;
+                uploadedPreviewPaths.push(pPath);
+            }
+
+            // Upload Optional Video
+            let uploadedVideoPath: string | null = null;
+            if (videoFile) {
+                const vPath = `uploads/${ts}_video_${videoFile.name.replace(/\s/g, '_')}`;
+                const { error: vidErr } = await supabase.storage.from('previews').upload(vPath, videoFile);
+                if (vidErr) throw vidErr;
+                uploadedVideoPath = vPath;
+            }
 
             // Insert DB
             const { error: dbErr } = await supabase.from('models').insert({
@@ -79,15 +104,18 @@ export default function Admin() {
                 price: Number(newItem.price),
                 category: newItem.category,
                 file_path: modelPath,
-                preview_path: previewPath,
+                preview_path: uploadedPreviewPaths[0],
+                preview_paths: uploadedPreviewPaths,
+                video_path: uploadedVideoPath,
                 seller_id: user?.id
             });
             if (dbErr) throw dbErr;
 
-            alert("Item added successfully!");
+            alert("Producto agregado al catálogo!");
             setNewItem({ title: '', description: '', price: 0, category: 'Characters' });
             setModelFile(null);
-            setPreviewFile(null);
+            setPreviewFiles([]);
+            setVideoFile(null);
             fetchModels();
         } catch (error: any) {
             const msg = String(error?.message || error || '');
@@ -335,24 +363,94 @@ export default function Admin() {
                                         placeholder="Product details..."
                                     />
                                 </div>
-                                <div className="grid grid-cols-2 gap-4">
+                                <div className="space-y-4">
                                     <div>
-                                        <label className="block text-sm text-gray-400 mb-1">3D File (STL/OBJ/3MF/ZIP · máx. 50 MB)</label>
+                                        <label className="block text-sm text-gray-400 mb-1">3D File (STL/OBJ/GLB/FBX/3MF/ZIP · máx. 50 MB)</label>
                                         <input
                                             type="file"
-                                            accept=".stl,.obj,.3mf,.zip"
+                                            accept=".stl,.obj,.fbx,.glb,.gltf,.3mf,.zip"
                                             onChange={e => setModelFile(e.target.files?.[0] || null)}
                                             className="w-full text-sm text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-white/10 file:text-white hover:file:bg-white/20"
                                         />
                                     </div>
+
                                     <div>
-                                        <label className="block text-sm text-gray-400 mb-1">Preview Image</label>
-                                        <input
-                                            type="file"
-                                            accept="image/*"
-                                            onChange={e => setPreviewFile(e.target.files?.[0] || null)}
-                                            className="w-full text-sm text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:bg-white/10 file:text-white hover:file:bg-white/20"
-                                        />
+                                        <label className="block text-sm text-gray-400 mb-1">
+                                            Imágenes del producto (podés seleccionar varias · la primera será la portada)
+                                        </label>
+                                        <label className="flex items-center justify-center gap-2 border border-dashed border-white/20 hover:border-primary/60 rounded-lg p-3 cursor-pointer bg-black/20 text-sm text-gray-300 transition-colors">
+                                            <ImagePlus size={18} className="text-primary" />
+                                            <span>
+                                                {previewFiles.length > 0
+                                                    ? `Agregar más imágenes (${previewFiles.length} seleccionada${previewFiles.length === 1 ? '' : 's'})`
+                                                    : 'Seleccionar una o más imágenes'}
+                                            </span>
+                                            <input
+                                                type="file"
+                                                accept="image/*"
+                                                multiple
+                                                onChange={e => {
+                                                    handleAddPreviewFiles(e.target.files);
+                                                    e.target.value = '';
+                                                }}
+                                                className="hidden"
+                                            />
+                                        </label>
+
+                                        {previewFiles.length > 0 && (
+                                            <div className="grid grid-cols-4 gap-2 mt-2">
+                                                {previewFiles.map((file, idx) => (
+                                                    <div key={`${file.name}-${idx}`} className="relative group rounded-lg overflow-hidden border border-white/10 bg-black/40 aspect-square">
+                                                        <img
+                                                            src={URL.createObjectURL(file)}
+                                                            alt={file.name}
+                                                            className="w-full h-full object-cover"
+                                                        />
+                                                        {idx === 0 && (
+                                                            <span className="absolute bottom-1 left-1 bg-primary/90 text-[10px] font-bold px-1.5 py-0.5 rounded text-white">
+                                                                Portada
+                                                            </span>
+                                                        )}
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => handleRemovePreviewFile(idx)}
+                                                            className="absolute top-1 right-1 bg-black/75 hover:bg-red-500 text-white rounded-full p-1 transition-colors"
+                                                            title="Quitar imagen"
+                                                        >
+                                                            <X size={12} />
+                                                        </button>
+                                                    </div>
+                                                ))}
+                                            </div>
+                                        )}
+                                    </div>
+
+                                    <div>
+                                        <label className="block text-sm text-gray-400 mb-1">Video (opcional · MP4/WebM)</label>
+                                        <div className="flex items-center gap-2">
+                                            <label className="flex-1 flex items-center justify-center gap-2 border border-dashed border-white/20 hover:border-primary/60 rounded-lg p-2.5 cursor-pointer bg-black/20 text-sm text-gray-300 transition-colors">
+                                                <Video size={18} className="text-primary" />
+                                                <span className="truncate">
+                                                    {videoFile ? videoFile.name : 'Subir video de muestra (opcional)'}
+                                                </span>
+                                                <input
+                                                    type="file"
+                                                    accept="video/mp4,video/webm,video/quicktime"
+                                                    onChange={e => setVideoFile(e.target.files?.[0] || null)}
+                                                    className="hidden"
+                                                />
+                                            </label>
+                                            {videoFile && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setVideoFile(null)}
+                                                    className="p-2.5 rounded-lg bg-white/5 hover:bg-red-500/20 text-gray-400 hover:text-red-400 transition-colors"
+                                                    title="Quitar video"
+                                                >
+                                                    <X size={16} />
+                                                </button>
+                                            )}
+                                        </div>
                                     </div>
                                 </div>
                                 <div className="pt-2">
